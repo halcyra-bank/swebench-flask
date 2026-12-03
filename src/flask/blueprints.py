@@ -193,7 +193,8 @@ class Blueprint(Scaffold):
         if "." in name:
             raise ValueError("'name' may not contain a dot '.' character.")
 
-        self.name = name
+        if not name:
+            raise ValueError("'name' may not be empty.")
         self.url_prefix = url_prefix
         self.subdomain = subdomain
         self.deferred_functions: t.List[DeferredSetupFunction] = []
