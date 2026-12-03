@@ -32,39 +32,45 @@ class PyBytesIO:
 
 class TestSendfile:
     def test_send_file(self, app, req_ctx):
-        with app.open_resource("static/index.html") as f:
-            expect = f.read()
+        rv = flask.send_file("static/index.html")
+        assert rv.direct_passthrough
+        assert rv.mimetype == "text/html"
 
-        with flask.send_file("static/index.html") as rv:
-            assert rv.direct_passthrough
-            assert rv.mimetype == "text/html"
+        with app.open_resource("static/index.html") as f:
             rv.direct_passthrough = False
-            assert rv.data == expect
+            assert rv.data == f.read()
+
+        rv.close()
 
     def test_static_file(self, app, req_ctx):
         # Default max_age is None.
 
         # Test with static file handler.
-        with app.send_static_file("index.html") as rv:
-            assert rv.cache_control.max_age is None
+        rv = app.send_static_file("index.html")
+        assert rv.cache_control.max_age is None
+        rv.close()
 
         # Test with direct use of send_file.
-        with flask.send_file("static/index.html") as rv:
-            assert rv.cache_control.max_age is None
+        rv = flask.send_file("static/index.html")
+        assert rv.cache_control.max_age is None
+        rv.close()
 
         app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 3600
 
         # Test with static file handler.
-        with app.send_static_file("index.html") as rv:
-            assert rv.cache_control.max_age == 3600
+        rv = app.send_static_file("index.html")
+        assert rv.cache_control.max_age == 3600
+        rv.close()
 
         # Test with direct use of send_file.
-        with flask.send_file("static/index.html") as rv:
-            assert rv.cache_control.max_age == 3600
+        rv = flask.send_file("static/index.html")
+        assert rv.cache_control.max_age == 3600
+        rv.close()
 
         # Test with pathlib.Path.
-        with app.send_static_file(FakePath("index.html")) as rv:
-            assert rv.cache_control.max_age == 3600
+        rv = app.send_static_file(FakePath("index.html"))
+        assert rv.cache_control.max_age == 3600
+        rv.close()
 
         class StaticFileApp(flask.Flask):
             def get_send_file_max_age(self, filename):
@@ -74,21 +80,23 @@ class TestSendfile:
 
         with app.test_request_context():
             # Test with static file handler.
-            with app.send_static_file("index.html") as rv:
-                assert rv.cache_control.max_age == 10
+            rv = app.send_static_file("index.html")
+            assert rv.cache_control.max_age == 10
+            rv.close()
 
             # Test with direct use of send_file.
-            with flask.send_file("static/index.html") as rv:
-                assert rv.cache_control.max_age == 10
+            rv = flask.send_file("static/index.html")
+            assert rv.cache_control.max_age == 10
+            rv.close()
 
     def test_send_from_directory(self, app, req_ctx):
         app.root_path = os.path.join(
             os.path.dirname(__file__), "test_apps", "subdomaintestmodule"
         )
-
-        with flask.send_from_directory("static", "hello.txt") as rv:
-            rv.direct_passthrough = False
-            assert rv.data.strip() == b"Hello Subdomain"
+        rv = flask.send_from_directory("static", "hello.txt")
+        rv.direct_passthrough = False
+        assert rv.data.strip() == b"Hello Subdomain"
+        rv.close()
 
 
 class TestUrlFor:
@@ -153,13 +161,6 @@ class TestUrlFor:
         assert flask.url_for("myview", id=42, _method="GET") == "/myview/42"
         assert flask.url_for("myview", _method="POST") == "/myview/create"
 
-    def test_url_for_with_self(self, app, req_ctx):
-        @app.route("/<self>")
-        def index(self):
-            return "42"
-
-        assert flask.url_for("index", self="2") == "/2"
-
 
 def test_redirect_no_app():
     response = flask.redirect("https://localhost", 307)
@@ -217,8 +218,8 @@ class TestNoImports:
     imp modules in the Python standard library.
     """
 
-    def test_name_with_import_error(self, modules_tmp_path):
-        (modules_tmp_path / "importerror.py").write_text("raise NotImplementedError()")
+    def test_name_with_import_error(self, modules_tmpdir):
+        modules_tmpdir.join("importerror.py").write("raise NotImplementedError()")
         try:
             flask.Flask("importerror")
         except NotImplementedError:
@@ -298,31 +299,6 @@ class TestStreaming:
         rv = client.get("/")
         assert rv.data == b"flask"
 
-    def test_async_view(self, app, client):
-        @app.route("/")
-        async def index():
-            flask.session["test"] = "flask"
-
-            @flask.stream_with_context
-            def gen():
-                yield flask.session["test"]
-
-            return flask.Response(gen())
-
-        # response is closed without reading stream
-        client.get().close()
-
-        # response stream is read
-        with client.get() as rv:
-            assert rv.text == "flask"
-
-        # same as above, but with client context preservation
-        with client:
-            client.get().close()
-
-        with client, client.get() as rv:
-            assert rv.text == "flask"
-
 
 class TestHelpers:
     @pytest.mark.parametrize(
@@ -351,27 +327,16 @@ class TestHelpers:
             assert rv.data == b"Hello"
             assert rv.mimetype == "text/html"
 
+    @pytest.mark.parametrize("mode", ("r", "rb", "rt"))
+    def test_open_resource(self, mode):
+        app = flask.Flask(__name__)
 
-@pytest.mark.parametrize("mode", ("r", "rb", "rt"))
-def test_open_resource(mode):
-    app = flask.Flask(__name__)
+        with app.open_resource("static/index.html", mode) as f:
+            assert "<h1>Hello World!</h1>" in str(f.read())
 
-    with app.open_resource("static/index.html", mode) as f:
-        assert "<h1>Hello World!</h1>" in str(f.read())
+    @pytest.mark.parametrize("mode", ("w", "x", "a", "r+"))
+    def test_open_resource_exceptions(self, mode):
+        app = flask.Flask(__name__)
 
-
-@pytest.mark.parametrize("mode", ("w", "x", "a", "r+"))
-def test_open_resource_exceptions(mode):
-    app = flask.Flask(__name__)
-
-    with pytest.raises(ValueError):
-        app.open_resource("static/index.html", mode)
-
-
-@pytest.mark.parametrize("encoding", ("utf-8", "utf-16-le"))
-def test_open_resource_with_encoding(tmp_path, encoding):
-    app = flask.Flask(__name__, root_path=os.fspath(tmp_path))
-    (tmp_path / "test").write_text("test", encoding=encoding)
-
-    with app.open_resource("test", mode="rt", encoding=encoding) as f:
-        assert f.read() == "test"
+        with pytest.raises(ValueError):
+            app.open_resource("static/index.html", mode)

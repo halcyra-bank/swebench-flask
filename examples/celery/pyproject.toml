@@ -3,20 +3,9 @@ name = "flask-example-celery"
 version = "1.0.0"
 description = "Example Flask application with Celery background tasks."
 readme = "README.md"
-classifiers = ["Private :: Do Not Upload"]
-dependencies = ["flask", "celery[redis]"]
+requires-python = ">=3.7"
+dependencies = ["flask>=2.2.2", "celery[redis]>=5.2.7"]
 
 [build-system]
-requires = ["flit_core<4"]
-build-backend = "flit_core.buildapi"
-
-[tool.flit.module]
-name = "task_app"
-
-[tool.ruff]
-src = ["src"]
-
-[tool.ruff.lint.isort]
-force-single-line = true
-order-by-type = false
-known-first-party = ["task_app"]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"

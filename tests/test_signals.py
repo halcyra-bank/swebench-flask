@@ -1,4 +1,15 @@
+import pytest
+
+try:
+    import blinker
+except ImportError:
+    blinker = None
+
 import flask
+
+pytestmark = pytest.mark.skipif(
+    blinker is None, reason="Signals require the blinker library."
+)
 
 
 def test_template_rendered(app, client):
@@ -98,7 +109,7 @@ def test_request_exception_signal():
 
     @app.route("/")
     def index():
-        raise ZeroDivisionError
+        1 // 0
 
     def record(sender, exception):
         recorded.append(exception)
@@ -169,7 +180,7 @@ def test_appcontext_tearing_down_signal(app, client):
 
     @app.route("/")
     def index():
-        raise ZeroDivisionError
+        1 // 0
 
     flask.appcontext_tearing_down.connect(record_teardown, app)
     try:

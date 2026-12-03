@@ -1,43 +1,9 @@
 Security Considerations
 =======================
 
-Web applications face many types of potential security problems, and it can be
-hard to get everything right, or even to know what "right" is in general. Flask
-tries to solve a few of these things by default, but there are other parts you
-may have to take care of yourself. Many of these solutions are tradeoffs, and
-will depend on each application's specific needs and threat model. Many hosting
-platforms may take care of certain types of problems without the need for the
-Flask application to handle them.
-
-Resource Use
-------------
-
-A common category of attacks is "Denial of Service" (DoS or DDoS). This is a
-very broad category, and different variants target different layers in a
-deployed application. In general, something is done to increase how much
-processing time or memory is used to handle each request, to the point where
-there are not enough resources to handle legitimate requests.
-
-Flask provides a few configuration options to handle resource use. They can
-also be set on individual requests to customize only that request. The
-documentation for each goes into more detail.
-
--   :data:`MAX_CONTENT_LENGTH` or :attr:`.Request.max_content_length` controls
-    how much data will be read from a request. It is not set by default,
-    although it will still block truly unlimited streams unless the WSGI server
-    indicates support.
--   :data:`MAX_FORM_MEMORY_SIZE` or :attr:`.Request.max_form_memory_size`
-    controls how large any non-file ``multipart/form-data`` field can be. It is
-    set to 500kB by default.
--   :data:`MAX_FORM_PARTS` or :attr:`.Request.max_form_parts` controls how many
-    ``multipart/form-data`` fields can be parsed. It is set to 1000 by default.
-    Combined with the default `max_form_memory_size`, this means that a form
-    will occupy at most 500MB of memory.
-
-Regardless of these settings, you should also review what settings are available
-from your operating system, container deployment (Docker etc), WSGI server, HTTP
-server, and hosting platform. They typically have ways to set process resource
-limits, timeouts, and other checks regardless of how Flask is configured.
+Web applications usually face all kinds of security problems and it's very
+hard to get everything right.  Flask tries to solve a few of these things
+for you, but there are a couple more you have to take care of yourself.
 
 .. _security-xss:
 
@@ -51,12 +17,12 @@ tags.  For more information on that have a look at the Wikipedia article
 on `Cross-Site Scripting
 <https://en.wikipedia.org/wiki/Cross-site_scripting>`_.
 
-Flask configures Jinja to automatically escape all values unless
+Flask configures Jinja2 to automatically escape all values unless
 explicitly told otherwise.  This should rule out all XSS problems caused
 in templates, but there are still other places where you have to be
 careful:
 
--   generating HTML without the help of Jinja
+-   generating HTML without the help of Jinja2
 -   calling :class:`~markupsafe.Markup` on data submitted by users
 -   sending out HTML from uploaded files, never do that, use the
     ``Content-Disposition: attachment`` header to prevent that problem.
@@ -65,7 +31,7 @@ careful:
     trick a browser to execute HTML.
 
 Another thing that is very important are unquoted attributes.  While
-Jinja can protect you from XSS issues by escaping HTML, there is one
+Jinja2 can protect you from XSS issues by escaping HTML, there is one
 thing it cannot protect you from: XSS by attribute injection.  To counter
 this possible attack vector, be sure to always quote your attributes with
 either double or single quotes when using Jinja expressions in them:
@@ -158,7 +124,7 @@ recommend reviewing each of the headers below for use in your application.
 The `Flask-Talisman`_ extension can be used to manage HTTPS and the security
 headers for you.
 
-.. _Flask-Talisman: https://github.com/wntrblm/flask-talisman
+.. _Flask-Talisman: https://github.com/GoogleCloudPlatform/flask-talisman
 
 HTTP Strict Transport Security (HSTS)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -269,25 +235,17 @@ values (or any values that need secure signatures).
 .. _samesite_support: https://caniuse.com/#feat=same-site-cookie-attribute
 
 
-Host Header Validation
-----------------------
+HTTP Public Key Pinning (HPKP)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``Host`` header is used by the client to indicate what host name the request
-was made to. This is used, for example, by ``url_for(..., _external=True)`` to
-generate full URLs, for use in email or other messages outside the browser
-window.
+This tells the browser to authenticate with the server using only the specific
+certificate key to prevent MITM attacks.
 
-By default the app doesn't know what host(s) it is allowed to be accessed
-through, and assumes any host is valid. Although browsers do not allow setting
-the ``Host`` header, requests made by attackers in other scenarios could set
-the ``Host`` header to a value they want.
+.. warning::
+   Be careful when enabling this, as it is very difficult to undo if you set up
+   or upgrade your key incorrectly.
 
-When deploying your application, set :data:`TRUSTED_HOSTS` to restrict what
-values the ``Host`` header may be.
-
-The ``Host`` header may be modified by proxies in between the client and your
-application. See :doc:`deploying/proxy_fix` to tell your app which proxy values
-to trust.
+- https://developer.mozilla.org/en-US/docs/Web/HTTP/Public_Key_Pinning
 
 
 Copy/Paste to Terminal

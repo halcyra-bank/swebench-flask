@@ -21,20 +21,22 @@ def create_app(test_config=None):
         app.config.update(test_config)
 
     # ensure the instance folder exists
-    os.makedirs(app.instance_path, exist_ok=True)
+    try:
+        os.makedirs(app.instance_path)
+    except OSError:
+        pass
 
     @app.route("/hello")
     def hello():
         return "Hello, World!"
 
     # register the database commands
-    from . import db
+    from flaskr import db
 
     db.init_app(app)
 
     # apply the blueprints to the app
-    from . import auth
-    from . import blog
+    from flaskr import auth, blog
 
     app.register_blueprint(auth.bp)
     app.register_blueprint(blog.bp)

@@ -1,28 +1,28 @@
-from __future__ import annotations
-
-import importlib.util
 import os
+import pkgutil
+import socket
 import sys
 import typing as t
 from datetime import datetime
-from functools import cache
+from functools import lru_cache
 from functools import update_wrapper
-from types import TracebackType
+from threading import RLock
 
 import werkzeug.utils
 from werkzeug.exceptions import abort as _wz_abort
 from werkzeug.utils import redirect as _wz_redirect
-from werkzeug.wrappers import Response as BaseResponse
 
-from .globals import _cv_app
-from .globals import app_ctx
+from .globals import _cv_request
 from .globals import current_app
 from .globals import request
+from .globals import request_ctx
 from .globals import session
 from .signals import message_flashed
 
 if t.TYPE_CHECKING:  # pragma: no cover
+    from werkzeug.wrappers import Response as BaseResponse
     from .wrappers import Response
+    import typing_extensions as te
 
 
 def get_debug_flag() -> bool:
@@ -48,107 +48,86 @@ def get_load_dotenv(default: bool = True) -> bool:
     return val.lower() in ("0", "false", "no")
 
 
-@t.overload
 def stream_with_context(
-    generator_or_function: t.Iterator[t.AnyStr],
-) -> t.Iterator[t.AnyStr]: ...
+    generator_or_function: t.Union[
+        t.Iterator[t.AnyStr], t.Callable[..., t.Iterator[t.AnyStr]]
+    ]
+) -> t.Iterator[t.AnyStr]:
+    """Request contexts disappear when the response is started on the server.
+    This is done for efficiency reasons and to make it less likely to encounter
+    memory leaks with badly written WSGI middlewares.  The downside is that if
+    you are using streamed responses, the generator cannot access request bound
+    information any more.
 
-
-@t.overload
-def stream_with_context(
-    generator_or_function: t.Callable[..., t.Iterator[t.AnyStr]],
-) -> t.Callable[[t.Iterator[t.AnyStr]], t.Iterator[t.AnyStr]]: ...
-
-
-def stream_with_context(
-    generator_or_function: t.Iterator[t.AnyStr] | t.Callable[..., t.Iterator[t.AnyStr]],
-) -> t.Iterator[t.AnyStr] | t.Callable[[t.Iterator[t.AnyStr]], t.Iterator[t.AnyStr]]:
-    """Wrap a response generator function so that it runs inside the current
-    request context. This keeps :data:`.request`, :data:`.session`, and :data:`.g`
-    available, even though at the point the generator runs the request context
-    will typically have ended.
-
-    .. warning::
-
-        Due to the following caveat, it is often safer to pass the data you
-        need as arguments to the generator, rather than relying on the context
-        objects.
-
-    More headers cannot be sent after the body has begun. Therefore, you must
-    make sure all headers are set before starting the response. In particular,
-    if the generator will access ``session``, be sure to do so in the view as
-    well so that the ``Vary: cookie`` header will be set. Do not modify the
-    session in the generator, as the ``Set-Cookie`` header will already be sent.
-
-    Use it as a decorator on a generator function:
-
-    .. code-block:: python
+    This function however can help you keep the context around for longer::
 
         from flask import stream_with_context, request, Response
 
-        @app.get("/stream")
+        @app.route('/stream')
         def streamed_response():
             @stream_with_context
             def generate():
-                yield "Hello "
-                yield request.args["name"]
-                yield "!"
-
+                yield 'Hello '
+                yield request.args['name']
+                yield '!'
             return Response(generate())
 
-    Or use it as a wrapper around a created generator:
-
-    .. code-block:: python
+    Alternatively it can also be used around a specific generator::
 
         from flask import stream_with_context, request, Response
 
-        @app.get("/stream")
+        @app.route('/stream')
         def streamed_response():
             def generate():
-                yield "Hello "
-                yield request.args["name"]
-                yield "!"
-
+                yield 'Hello '
+                yield request.args['name']
+                yield '!'
             return Response(stream_with_context(generate()))
 
     .. versionadded:: 0.9
     """
     try:
-        gen = iter(generator_or_function)  # type: ignore[arg-type]
+        gen = iter(generator_or_function)  # type: ignore
     except TypeError:
 
         def decorator(*args: t.Any, **kwargs: t.Any) -> t.Any:
-            gen = generator_or_function(*args, **kwargs)  # type: ignore[operator]
+            gen = generator_or_function(*args, **kwargs)  # type: ignore
             return stream_with_context(gen)
 
-        return update_wrapper(decorator, generator_or_function)  # type: ignore[arg-type]
+        return update_wrapper(decorator, generator_or_function)  # type: ignore
 
-    def generator() -> t.Iterator[t.AnyStr]:
-        if (ctx := _cv_app.get(None)) is None:
+    def generator() -> t.Generator:
+        ctx = _cv_request.get(None)
+        if ctx is None:
             raise RuntimeError(
                 "'stream_with_context' can only be used when a request"
                 " context is active, such as in a view function."
             )
-
         with ctx:
-            yield None  # type: ignore[misc]
+            # Dummy sentinel.  Has to be inside the context block or we're
+            # not actually keeping the context around.
+            yield None
 
+            # The try/finally is here so that if someone passes a WSGI level
+            # iterator in we're still running the cleanup logic.  Generators
+            # don't need that because they are closed on their destruction
+            # automatically.
             try:
                 yield from gen
             finally:
-                # Clean up in case the user wrapped a WSGI iterator.
                 if hasattr(gen, "close"):
                     gen.close()
 
-    # Execute the generator to the sentinel value. This captures the current
-    # context and pushes it to preserve it. Further iteration will yield from
-    # the original iterator.
+    # The trick is to start the generator.  Then the code execution runs until
+    # the first dummy None is yielded at which point the context was already
+    # pushed.  This item is discarded.  Then when the iteration continues the
+    # real generator is executed.
     wrapped_g = generator()
     next(wrapped_g)
     return wrapped_g
 
 
-def make_response(*args: t.Any) -> Response:
+def make_response(*args: t.Any) -> "Response":
     """Sometimes it is necessary to set additional headers in a view.  Because
     views do not have to return response objects but can return a value that
     is converted into a response object by Flask itself, it becomes tricky to
@@ -194,16 +173,16 @@ def make_response(*args: t.Any) -> Response:
         return current_app.response_class()
     if len(args) == 1:
         args = args[0]
-    return current_app.make_response(args)
+    return current_app.make_response(args)  # type: ignore
 
 
 def url_for(
     endpoint: str,
     *,
-    _anchor: str | None = None,
-    _method: str | None = None,
-    _scheme: str | None = None,
-    _external: bool | None = None,
+    _anchor: t.Optional[str] = None,
+    _method: t.Optional[str] = None,
+    _scheme: t.Optional[str] = None,
+    _external: t.Optional[bool] = None,
     **values: t.Any,
 ) -> str:
     """Generate a URL to the given endpoint with the given values.
@@ -252,8 +231,8 @@ def url_for(
 
 
 def redirect(
-    location: str, code: int = 303, Response: type[BaseResponse] | None = None
-) -> BaseResponse:
+    location: str, code: int = 302, Response: t.Optional[t.Type["BaseResponse"]] = None
+) -> "BaseResponse":
     """Create a redirect response object.
 
     If :data:`~flask.current_app` is available, it will use its
@@ -265,20 +244,19 @@ def redirect(
     :param Response: The response class to use. Not used when
         ``current_app`` is active, which uses ``app.response_class``.
 
-    .. versionchanged:: 3.2
-        ``code`` defaults to ``303`` instead of ``302``.
-
     .. versionadded:: 2.2
         Calls ``current_app.redirect`` if available instead of always
         using Werkzeug's default ``redirect``.
     """
-    if (ctx := _cv_app.get(None)) is not None:
-        return ctx.app.redirect(location, code=code)
+    if current_app:
+        return current_app.redirect(location, code=code)
 
     return _wz_redirect(location, code=code, Response=Response)
 
 
-def abort(code: int | BaseResponse, *args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+def abort(
+    code: t.Union[int, "BaseResponse"], *args: t.Any, **kwargs: t.Any
+) -> "te.NoReturn":
     """Raise an :exc:`~werkzeug.exceptions.HTTPException` for the given
     status code.
 
@@ -295,8 +273,8 @@ def abort(code: int | BaseResponse, *args: t.Any, **kwargs: t.Any) -> t.NoReturn
         Calls ``current_app.aborter`` if available instead of always
         using Werkzeug's default ``abort``.
     """
-    if (ctx := _cv_app.get(None)) is not None:
-        ctx.app.aborter(code, *args, **kwargs)
+    if current_app:
+        current_app.aborter(code, *args, **kwargs)
 
     _wz_abort(code, *args, **kwargs)
 
@@ -348,10 +326,8 @@ def flash(message: str, category: str = "message") -> None:
     flashes = session.get("_flashes", [])
     flashes.append((category, message))
     session["_flashes"] = flashes
-    app = current_app._get_current_object()
     message_flashed.send(
-        app,
-        _async_wrapper=app.ensure_sync,
+        current_app._get_current_object(),  # type: ignore
         message=message,
         category=category,
     )
@@ -359,7 +335,7 @@ def flash(message: str, category: str = "message") -> None:
 
 def get_flashed_messages(
     with_categories: bool = False, category_filter: t.Iterable[str] = ()
-) -> list[str] | list[tuple[str, str]]:
+) -> t.Union[t.List[str], t.List[t.Tuple[str, str]]]:
     """Pulls all flashed messages from the session and returns them.
     Further calls in the same request to the function will return
     the same messages.  By default just the messages are returned,
@@ -388,10 +364,10 @@ def get_flashed_messages(
     :param category_filter: filter of categories to limit return values.  Only
                             categories in the list will be returned.
     """
-    flashes = app_ctx._flashes
+    flashes = request_ctx.flashes
     if flashes is None:
         flashes = session.pop("_flashes") if "_flashes" in session else []
-        app_ctx._flashes = flashes
+        request_ctx.flashes = flashes
     if category_filter:
         flashes = list(filter(lambda f: f[0] in category_filter, flashes))
     if not with_categories:
@@ -399,31 +375,31 @@ def get_flashed_messages(
     return flashes
 
 
-def _prepare_send_file_kwargs(**kwargs: t.Any) -> dict[str, t.Any]:
-    ctx = app_ctx._get_current_object()
-
+def _prepare_send_file_kwargs(**kwargs: t.Any) -> t.Dict[str, t.Any]:
     if kwargs.get("max_age") is None:
-        kwargs["max_age"] = ctx.app.get_send_file_max_age
+        kwargs["max_age"] = current_app.get_send_file_max_age
 
     kwargs.update(
-        environ=ctx.request.environ,
-        use_x_sendfile=ctx.app.config["USE_X_SENDFILE"],
-        response_class=ctx.app.response_class,
-        _root_path=ctx.app.root_path,
+        environ=request.environ,
+        use_x_sendfile=current_app.config["USE_X_SENDFILE"],
+        response_class=current_app.response_class,
+        _root_path=current_app.root_path,  # type: ignore
     )
     return kwargs
 
 
 def send_file(
-    path_or_file: os.PathLike[t.AnyStr] | str | t.IO[bytes],
-    mimetype: str | None = None,
+    path_or_file: t.Union[os.PathLike, str, t.BinaryIO],
+    mimetype: t.Optional[str] = None,
     as_attachment: bool = False,
-    download_name: str | None = None,
+    download_name: t.Optional[str] = None,
     conditional: bool = True,
-    etag: bool | str = True,
-    last_modified: datetime | int | float | None = None,
-    max_age: None | (int | t.Callable[[str | None], int | None]) = None,
-) -> Response:
+    etag: t.Union[bool, str] = True,
+    last_modified: t.Optional[t.Union[datetime, int, float]] = None,
+    max_age: t.Optional[
+        t.Union[int, t.Callable[[t.Optional[str]], t.Optional[int]]]
+    ] = None,
+) -> "Response":
     """Send the contents of a file to the client.
 
     The first argument can be a file path or a file-like object. Paths
@@ -445,8 +421,8 @@ def send_file(
 
     :param path_or_file: The path to the file to send, relative to the
         current working directory if a relative path is given.
-        Alternatively, a file-like object opened in binary mode; make
-        sure to call ``seek(0)`` if it was already read.
+        Alternatively, a file-like object opened in binary mode. Make
+        sure the file pointer is seeked to the start of the data.
     :param mimetype: The MIME type to send for the file. If not
         provided, it will try to detect it from the file name.
     :param as_attachment: Indicate to a browser that it should offer to
@@ -516,7 +492,7 @@ def send_file(
 
     .. versionchanged:: 0.7
         MIME guessing and etag support for file-like objects was
-        removed because it was unreliable. Pass a filename if you are
+        deprecated because it was unreliable. Pass a filename if you are
         able to, otherwise attach an etag yourself.
 
     .. versionchanged:: 0.5
@@ -541,10 +517,10 @@ def send_file(
 
 
 def send_from_directory(
-    directory: os.PathLike[str] | str,
-    path: os.PathLike[str] | str,
+    directory: t.Union[os.PathLike, str],
+    path: t.Union[os.PathLike, str],
     **kwargs: t.Any,
-) -> Response:
+) -> "Response":
     """Send a file from within a directory using :func:`send_file`.
 
     .. code-block:: python
@@ -564,8 +540,7 @@ def send_from_directory(
     raises a 404 :exc:`~werkzeug.exceptions.NotFound` error.
 
     :param directory: The directory that ``path`` must be located under,
-        relative to the current application's root path. This *must not*
-        be a value provided by the client, otherwise it becomes insecure.
+        relative to the current application's root path.
     :param path: The path to the file to send, relative to
         ``directory``.
     :param kwargs: Arguments to pass to :func:`send_file`.
@@ -600,24 +575,16 @@ def get_root_path(import_name: str) -> str:
         return os.path.dirname(os.path.abspath(mod.__file__))
 
     # Next attempt: check the loader.
-    try:
-        spec = importlib.util.find_spec(import_name)
-
-        if spec is None:
-            raise ValueError
-    except (ImportError, ValueError):
-        loader = None
-    else:
-        loader = spec.loader
+    loader = pkgutil.get_loader(import_name)
 
     # Loader does not exist or we're referring to an unloaded main
     # module or a main module without path (interactive sessions), go
     # with the current working directory.
-    if loader is None:
+    if loader is None or import_name == "__main__":
         return os.getcwd()
 
     if hasattr(loader, "get_filename"):
-        filepath = loader.get_filename(import_name)  # pyright: ignore
+        filepath = loader.get_filename(import_name)
     else:
         # Fall back to imports.
         __import__(import_name)
@@ -638,42 +605,80 @@ def get_root_path(import_name: str) -> str:
             )
 
     # filepath is import_name.py for a module, or __init__.py for a package.
-    return os.path.dirname(os.path.abspath(filepath))  # type: ignore[no-any-return]
+    return os.path.dirname(os.path.abspath(filepath))
 
 
-@cache
-def _split_blueprint_path(name: str) -> list[str]:
-    out: list[str] = [name]
+class locked_cached_property(werkzeug.utils.cached_property):
+    """A :func:`property` that is only evaluated once. Like
+    :class:`werkzeug.utils.cached_property` except access uses a lock
+    for thread safety.
+
+    .. deprecated:: 2.3
+        Will be removed in Flask 2.4. Use a lock inside the decorated function if
+        locking is needed.
+
+    .. versionchanged:: 2.0
+        Inherits from Werkzeug's ``cached_property`` (and ``property``).
+    """
+
+    def __init__(
+        self,
+        fget: t.Callable[[t.Any], t.Any],
+        name: t.Optional[str] = None,
+        doc: t.Optional[str] = None,
+    ) -> None:
+        import warnings
+
+        warnings.warn(
+            "'locked_cached_property' is deprecated and will be removed in Flask 2.4."
+            " Use a lock inside the decorated function if locking is needed.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        super().__init__(fget, name=name, doc=doc)
+        self.lock = RLock()
+
+    def __get__(self, obj: object, type: type = None) -> t.Any:  # type: ignore
+        if obj is None:
+            return self
+
+        with self.lock:
+            return super().__get__(obj, type=type)
+
+    def __set__(self, obj: object, value: t.Any) -> None:
+        with self.lock:
+            super().__set__(obj, value)
+
+    def __delete__(self, obj: object) -> None:
+        with self.lock:
+            super().__delete__(obj)
+
+
+def is_ip(value: str) -> bool:
+    """Determine if the given string is an IP address.
+
+    :param value: value to check
+    :type value: str
+
+    :return: True if string is an IP address
+    :rtype: bool
+    """
+    for family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            socket.inet_pton(family, value)
+        except OSError:
+            pass
+        else:
+            return True
+
+    return False
+
+
+@lru_cache(maxsize=None)
+def _split_blueprint_path(name: str) -> t.List[str]:
+    out: t.List[str] = [name]
 
     if "." in name:
         out.extend(_split_blueprint_path(name.rpartition(".")[0]))
 
     return out
-
-
-class _CollectErrors:
-    """A context manager that records and silences an error raised within it.
-    Used to run all teardown functions, then raise any errors afterward.
-    """
-
-    def __init__(self) -> None:
-        self.errors: list[BaseException] = []
-
-    def __enter__(self) -> None:
-        pass
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> bool:
-        if exc_val is not None:
-            self.errors.append(exc_val)
-
-        return True
-
-    def raise_any(self, message: str) -> None:
-        """Raise if any errors were collected."""
-        if self.errors:
-            raise BaseExceptionGroup(message, self.errors)

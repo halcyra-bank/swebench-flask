@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import typing as t
 
 from jinja2 import BaseLoader
@@ -7,39 +5,41 @@ from jinja2 import Environment as BaseEnvironment
 from jinja2 import Template
 from jinja2 import TemplateNotFound
 
-from .ctx import AppContext
-from .globals import app_ctx
+from .globals import _cv_app
+from .globals import _cv_request
+from .globals import current_app
+from .globals import request
 from .helpers import stream_with_context
 from .signals import before_render_template
 from .signals import template_rendered
 
 if t.TYPE_CHECKING:  # pragma: no cover
-    from .sansio.app import App
-    from .sansio.scaffold import Scaffold
+    from .app import Flask
+    from .scaffold import Scaffold
 
 
-def _default_template_ctx_processor() -> dict[str, t.Any]:
-    """Default template context processor.  Replaces the ``request`` and ``g``
-    proxies with their concrete objects for faster access.
+def _default_template_ctx_processor() -> t.Dict[str, t.Any]:
+    """Default template context processor.  Injects `request`,
+    `session` and `g`.
     """
-    ctx = app_ctx._get_current_object()
-    rv: dict[str, t.Any] = {"g": ctx.g}
-
-    if ctx.has_request:
-        rv["request"] = ctx.request
-        # The session proxy cannot be replaced, accessing it gets
-        # RequestContext.session, which sets session.accessed.
-
+    appctx = _cv_app.get(None)
+    reqctx = _cv_request.get(None)
+    rv: t.Dict[str, t.Any] = {}
+    if appctx is not None:
+        rv["g"] = appctx.g
+    if reqctx is not None:
+        rv["request"] = reqctx.request
+        rv["session"] = reqctx.session
     return rv
 
 
 class Environment(BaseEnvironment):
-    """Works like a regular Jinja environment but has some additional
+    """Works like a regular Jinja2 environment but has some additional
     knowledge of how Flask's blueprint works so that it can prepend the
     name of the blueprint to referenced templates if necessary.
     """
 
-    def __init__(self, app: App, **options: t.Any) -> None:
+    def __init__(self, app: "Flask", **options: t.Any) -> None:
         if "loader" not in options:
             options["loader"] = app.create_global_jinja_loader()
         BaseEnvironment.__init__(self, **options)
@@ -51,22 +51,24 @@ class DispatchingJinjaLoader(BaseLoader):
     the blueprint folders.
     """
 
-    def __init__(self, app: App) -> None:
+    def __init__(self, app: "Flask") -> None:
         self.app = app
 
-    def get_source(
-        self, environment: BaseEnvironment, template: str
-    ) -> tuple[str, str | None, t.Callable[[], bool] | None]:
+    def get_source(  # type: ignore
+        self, environment: Environment, template: str
+    ) -> t.Tuple[str, t.Optional[str], t.Optional[t.Callable]]:
         if self.app.config["EXPLAIN_TEMPLATE_LOADING"]:
             return self._get_source_explained(environment, template)
         return self._get_source_fast(environment, template)
 
     def _get_source_explained(
-        self, environment: BaseEnvironment, template: str
-    ) -> tuple[str, str | None, t.Callable[[], bool] | None]:
+        self, environment: Environment, template: str
+    ) -> t.Tuple[str, t.Optional[str], t.Optional[t.Callable]]:
         attempts = []
-        rv: tuple[str, str | None, t.Callable[[], bool] | None] | None
-        trv: None | (tuple[str, str | None, t.Callable[[], bool] | None]) = None
+        rv: t.Optional[t.Tuple[str, t.Optional[str], t.Optional[t.Callable[[], bool]]]]
+        trv: t.Optional[
+            t.Tuple[str, t.Optional[str], t.Optional[t.Callable[[], bool]]]
+        ] = None
 
         for srcobj, loader in self._iter_loaders(template):
             try:
@@ -86,8 +88,8 @@ class DispatchingJinjaLoader(BaseLoader):
         raise TemplateNotFound(template)
 
     def _get_source_fast(
-        self, environment: BaseEnvironment, template: str
-    ) -> tuple[str, str | None, t.Callable[[], bool] | None]:
+        self, environment: Environment, template: str
+    ) -> t.Tuple[str, t.Optional[str], t.Optional[t.Callable]]:
         for _srcobj, loader in self._iter_loaders(template):
             try:
                 return loader.get_source(environment, template)
@@ -95,7 +97,9 @@ class DispatchingJinjaLoader(BaseLoader):
                 continue
         raise TemplateNotFound(template)
 
-    def _iter_loaders(self, template: str) -> t.Iterator[tuple[Scaffold, BaseLoader]]:
+    def _iter_loaders(
+        self, template: str
+    ) -> t.Generator[t.Tuple["Scaffold", BaseLoader], None, None]:
         loader = self.app.jinja_loader
         if loader is not None:
             yield self.app, loader
@@ -105,7 +109,7 @@ class DispatchingJinjaLoader(BaseLoader):
             if loader is not None:
                 yield blueprint, loader
 
-    def list_templates(self) -> list[str]:
+    def list_templates(self) -> t.List[str]:
         result = set()
         loader = self.app.jinja_loader
         if loader is not None:
@@ -120,21 +124,16 @@ class DispatchingJinjaLoader(BaseLoader):
         return list(result)
 
 
-def _render(ctx: AppContext, template: Template, context: dict[str, t.Any]) -> str:
-    app = ctx.app
-    app.update_template_context(ctx, context)
-    before_render_template.send(
-        app, _async_wrapper=app.ensure_sync, template=template, context=context
-    )
+def _render(app: "Flask", template: Template, context: t.Dict[str, t.Any]) -> str:
+    app.update_template_context(context)
+    before_render_template.send(app, template=template, context=context)
     rv = template.render(context)
-    template_rendered.send(
-        app, _async_wrapper=app.ensure_sync, template=template, context=context
-    )
+    template_rendered.send(app, template=template, context=context)
     return rv
 
 
 def render_template(
-    template_name_or_list: str | Template | list[str | Template],
+    template_name_or_list: t.Union[str, Template, t.List[t.Union[str, Template]]],
     **context: t.Any,
 ) -> str:
     """Render a template by name with the given context.
@@ -143,9 +142,9 @@ def render_template(
         a list is given, the first name to exist will be rendered.
     :param context: The variables to make available in the template.
     """
-    ctx = app_ctx._get_current_object()
-    template = ctx.app.jinja_env.get_or_select_template(template_name_or_list)
-    return _render(ctx, template, context)
+    app = current_app._get_current_object()  # type: ignore[attr-defined]
+    template = app.jinja_env.get_or_select_template(template_name_or_list)
+    return _render(app, template, context)
 
 
 def render_template_string(source: str, **context: t.Any) -> str:
@@ -155,31 +154,32 @@ def render_template_string(source: str, **context: t.Any) -> str:
     :param source: The source code of the template to render.
     :param context: The variables to make available in the template.
     """
-    ctx = app_ctx._get_current_object()
-    template = ctx.app.jinja_env.from_string(source)
-    return _render(ctx, template, context)
+    app = current_app._get_current_object()  # type: ignore[attr-defined]
+    template = app.jinja_env.from_string(source)
+    return _render(app, template, context)
 
 
 def _stream(
-    ctx: AppContext, template: Template, context: dict[str, t.Any]
+    app: "Flask", template: Template, context: t.Dict[str, t.Any]
 ) -> t.Iterator[str]:
-    app = ctx.app
-    app.update_template_context(ctx, context)
-    before_render_template.send(
-        app, _async_wrapper=app.ensure_sync, template=template, context=context
-    )
+    app.update_template_context(context)
+    before_render_template.send(app, template=template, context=context)
 
     def generate() -> t.Iterator[str]:
         yield from template.generate(context)
-        template_rendered.send(
-            app, _async_wrapper=app.ensure_sync, template=template, context=context
-        )
+        template_rendered.send(app, template=template, context=context)
 
-    return stream_with_context(generate())
+    rv = generate()
+
+    # If a request context is active, keep it while generating.
+    if request:
+        rv = stream_with_context(rv)
+
+    return rv
 
 
 def stream_template(
-    template_name_or_list: str | Template | list[str | Template],
+    template_name_or_list: t.Union[str, Template, t.List[t.Union[str, Template]]],
     **context: t.Any,
 ) -> t.Iterator[str]:
     """Render a template by name with the given context as a stream.
@@ -192,9 +192,9 @@ def stream_template(
 
     .. versionadded:: 2.2
     """
-    ctx = app_ctx._get_current_object()
-    template = ctx.app.jinja_env.get_or_select_template(template_name_or_list)
-    return _stream(ctx, template, context)
+    app = current_app._get_current_object()  # type: ignore[attr-defined]
+    template = app.jinja_env.get_or_select_template(template_name_or_list)
+    return _stream(app, template, context)
 
 
 def stream_template_string(source: str, **context: t.Any) -> t.Iterator[str]:
@@ -207,6 +207,6 @@ def stream_template_string(source: str, **context: t.Any) -> t.Iterator[str]:
 
     .. versionadded:: 2.2
     """
-    ctx = app_ctx._get_current_object()
-    template = ctx.app.jinja_env.from_string(source)
-    return _stream(ctx, template, context)
+    app = current_app._get_current_object()  # type: ignore[attr-defined]
+    template = app.jinja_env.from_string(source)
+    return _stream(app, template, context)

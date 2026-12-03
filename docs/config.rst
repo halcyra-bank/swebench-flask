@@ -79,7 +79,7 @@ The following configuration values are used internally by Flask:
 
 .. py:data:: TESTING
 
-    Enable testing mode. Exceptions are propagated rather than handled by
+    Enable testing mode. Exceptions are propagated rather than handled by the
     the app's error handlers. Extensions may also change their behavior to
     facilitate easier testing. You should enable this in your own tests.
 
@@ -125,25 +125,6 @@ The following configuration values are used internally by Flask:
 
     Default: ``None``
 
-.. py:data:: SECRET_KEY_FALLBACKS
-
-    A list of old secret keys that can still be used for unsigning. This allows
-    a project to implement key rotation without invalidating active sessions or
-    other recently-signed secrets.
-
-    Keys should be removed after an appropriate period of time, as checking each
-    additional key adds some overhead.
-
-    Order should not matter, but the default implementation will test the last
-    key in the list first, so it might make sense to order oldest to newest.
-
-    Flask's built-in secure cookie session supports this. Extensions that use
-    :data:`SECRET_KEY` may not support this yet.
-
-    Default: ``None``
-
-    .. versionadded:: 3.1
-
 .. py:data:: SESSION_COOKIE_NAME
 
     The name of the session cookie. Can be changed in case you already have a
@@ -153,22 +134,11 @@ The following configuration values are used internally by Flask:
 
 .. py:data:: SESSION_COOKIE_DOMAIN
 
-    The value of the ``Domain`` parameter on the session cookie. If not set, browsers
-    will only send the cookie to the exact domain it was set from. Otherwise, they
-    will send it to any subdomain of the given value as well.
-
-    Not setting this value is more restricted and secure than setting it.
+    The domain match rule that the session cookie will be valid for. If not
+    set, the cookie will be valid for all subdomains of :data:`SERVER_NAME`.
+    If ``False``, the cookie's domain will not be set.
 
     Default: ``None``
-
-    .. warning::
-        If this is changed after the browser created a cookie is created with
-        one setting, it may result in another being created. Browsers may send
-        send both in an undefined order. In that case, you may want to change
-        :data:`SESSION_COOKIE_NAME` as well or otherwise invalidate old sessions.
-
-    .. versionchanged:: 2.3
-        Not set by default, does not fall back to ``SERVER_NAME``.
 
 .. py:data:: SESSION_COOKIE_PATH
 
@@ -191,23 +161,6 @@ The following configuration values are used internally by Flask:
     sense.
 
     Default: ``False``
-
-.. py:data:: SESSION_COOKIE_PARTITIONED
-
-    Browsers will send cookies based on the top-level document's domain, rather
-    than only the domain of the document setting the cookie. This prevents third
-    party cookies set in iframes from "leaking" between separate sites.
-
-    Browsers are beginning to disallow non-partitioned third party cookies, so
-    you need to mark your cookies partitioned if you expect them to work in such
-    embedded situations.
-
-    Enabling this implicitly enables :data:`SESSION_COOKIE_SECURE` as well, as
-    it is only valid when served over HTTPS.
-
-    Default: ``False``
-
-    .. versionadded:: 3.1
 
 .. py:data:: SESSION_COOKIE_SAMESITE
 
@@ -261,42 +214,23 @@ The following configuration values are used internally by Flask:
 
     Default: ``None``
 
-.. py:data:: TRUSTED_HOSTS
-
-    Validate :attr:`.Request.host` and other attributes that use it against
-    these trusted values. Raise a :exc:`~werkzeug.exceptions.SecurityError` if
-    the host is invalid, which results in a 400 error. If it is ``None``, all
-    hosts are valid. Each value is either an exact match, or can start with
-    a dot ``.`` to match any subdomain.
-
-    Validation is done during routing against this value. ``before_request`` and
-    ``after_request`` callbacks will still be called.
-
-    Default: ``None``
-
-    .. versionadded:: 3.1
-
 .. py:data:: SERVER_NAME
 
-    Inform the application what host and port it is bound to.
+    Inform the application what host and port it is bound to. Required
+    for subdomain route matching support.
 
-    Must be set if ``subdomain_matching`` is enabled, to be able to extract the
-    subdomain from the request.
+    If set, will be used for the session cookie domain if
+    :data:`SESSION_COOKIE_DOMAIN` is not set. Modern web browsers will
+    not allow setting cookies for domains without a dot. To use a domain
+    locally, add any names that should route to the app to your
+    ``hosts`` file. ::
 
-    Must be set for ``url_for`` to generate external URLs outside of a
-    request context.
+        127.0.0.1 localhost.dev
+
+    If set, ``url_for`` can generate external URLs with only an application
+    context instead of a request context.
 
     Default: ``None``
-
-    .. versionchanged:: 3.1
-        Does not restrict requests to only this domain, for both
-        ``subdomain_matching`` and ``host_matching``.
-
-    .. versionchanged:: 1.0
-        Does not implicitly enable ``subdomain_matching``.
-
-    .. versionchanged:: 2.3
-        Does not affect ``SESSION_COOKIE_DOMAIN``.
 
 .. py:data:: APPLICATION_ROOT
 
@@ -319,53 +253,11 @@ The following configuration values are used internally by Flask:
 
 .. py:data:: MAX_CONTENT_LENGTH
 
-    The maximum number of bytes that will be read during this request. If
-    this limit is exceeded, a 413 :exc:`~werkzeug.exceptions.RequestEntityTooLarge`
-    error is raised. If it is set to ``None``, no limit is enforced at the
-    Flask application level. However, if it is ``None`` and the request has no
-    ``Content-Length`` header and the WSGI server does not indicate that it
-    terminates the stream, then no data is read to avoid an infinite stream.
-
-    Each request defaults to this config. It can be set on a specific
-    :attr:`.Request.max_content_length` to apply the limit to that specific
-    view. This should be set appropriately based on an application's or view's
-    specific needs.
+    Don't read more than this many bytes from the incoming request data. If not
+    set and the request does not specify a ``CONTENT_LENGTH``, no data will be
+    read for security.
 
     Default: ``None``
-
-    .. versionadded:: 0.6
-
-.. py:data:: MAX_FORM_MEMORY_SIZE
-
-    The maximum size in bytes any non-file form field may be in a
-    ``multipart/form-data`` body. If this limit is exceeded, a 413
-    :exc:`~werkzeug.exceptions.RequestEntityTooLarge` error is raised. If it is
-    set to ``None``, no limit is enforced at the Flask application level.
-
-    Each request defaults to this config. It can be set on a specific
-    :attr:`.Request.max_form_memory_parts` to apply the limit to that specific
-    view. This should be set appropriately based on an application's or view's
-    specific needs.
-
-    Default: ``500_000``
-
-    .. versionadded:: 3.1
-
-.. py:data:: MAX_FORM_PARTS
-
-    The maximum number of fields that may be present in a
-    ``multipart/form-data`` body. If this limit is exceeded, a 413
-    :exc:`~werkzeug.exceptions.RequestEntityTooLarge` error is raised. If it
-    is set to ``None``, no limit is enforced at the Flask application level.
-
-    Each request defaults to this config. It can be set on a specific
-    :attr:`.Request.max_form_parts` to apply the limit to that specific view.
-    This should be set appropriately based on an application's or view's
-    specific needs.
-
-    Default: ``1_000``
-
-    .. versionadded:: 3.1
 
 .. py:data:: TEMPLATES_AUTO_RELOAD
 
@@ -387,12 +279,6 @@ The following configuration values are used internally by Flask:
     Warn if cookie headers are larger than this many bytes. Defaults to
     ``4093``. Larger cookies may be silently ignored by browsers. Set to
     ``0`` to disable the warning.
-
-.. py:data:: PROVIDE_AUTOMATIC_OPTIONS
-
-    Set to ``False`` to disable the automatic addition of OPTIONS
-    responses. This can be overridden per route by altering the
-    ``provide_automatic_options`` attribute.
 
 .. versionadded:: 0.4
    ``LOGGER_NAME``
@@ -444,10 +330,6 @@ The following configuration values are used internally by Flask:
 
 .. versionchanged:: 2.3
     ``ENV`` was removed.
-
-.. versionadded:: 3.1
-    Added :data:`PROVIDE_AUTOMATIC_OPTIONS` to control the default
-    addition of autogenerated OPTIONS responses.
 
 
 Configuring from Python Files
@@ -528,8 +410,8 @@ from a TOML file:
 
 .. code-block:: python
 
-    import tomllib
-    app.config.from_file("config.toml", load=tomllib.load, text=False)
+    import toml
+    app.config.from_file("config.toml", load=toml.load)
 
 Or from a JSON file:
 

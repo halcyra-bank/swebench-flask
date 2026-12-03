@@ -125,8 +125,8 @@ in a Flask view.
 .. code-block:: javascript
 
     let data = new FormData()
-    data.append("name", "Flask Room")
-    data.append("description", "Talk about Flask here.")
+    data.append("name": "Flask Room")
+    data.append("description": "Talk about Flask here.")
     fetch(room_url, {
         "method": "POST",
         "body": data,
@@ -136,8 +136,7 @@ In general, prefer sending request data as form data, as would be used
 when submitting an HTML form. JSON can represent more complex data, but
 unless you need that it's better to stick with the simpler format. When
 sending JSON data, the ``Content-Type: application/json`` header must be
-sent as well, otherwise Flask will return a 415 Unsupported Media Type
-error.
+sent as well, otherwise Flask will return a 400 error.
 
 .. code-block:: javascript
 
@@ -198,7 +197,7 @@ in the previous section. The following example shows how to replace a
         const geology_div = getElementById("geology-fact")
         fetch(geology_url)
             .then(response => response.text)
-            .then(text => geology_div.innerHTML = text)
+            .then(text => geology_div.innerHtml = text)
     </script>
 
 
@@ -245,9 +244,8 @@ Receiving JSON in Views
 
 Use the :attr:`~flask.Request.json` property of the
 :data:`~flask.request` object to decode the request's body as JSON. If
-the body is not valid JSON, a 400 Bad Request error will be raised. If
-the ``Content-Type`` header is not set to ``application/json``, a 415
-Unsupported Media Type error will be raised.
+the body is not valid JSON, or the ``Content-Type`` header is not set to
+``application/json``, a 400 Bad Request error will be raised.
 
 .. code-block:: python
 

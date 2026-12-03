@@ -2,7 +2,7 @@ from flask import jsonify
 from flask import render_template
 from flask import request
 
-from . import app
+from js_example import app
 
 
 @app.route("/", defaults={"js": "fetch"})

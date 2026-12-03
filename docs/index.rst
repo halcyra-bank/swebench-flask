@@ -3,15 +3,12 @@
 Welcome to Flask
 ================
 
-.. image:: _static/flask-name.svg
+.. image:: _static/flask-logo.png
+    :alt: Flask: web development, one drop at a time
     :align: center
-    :height: 200px
+    :target: https://palletsprojects.com/p/flask/
 
-Welcome to Flask's documentation. Flask is a lightweight WSGI web application framework.
-It is designed to make getting started quick and easy, with the ability to scale up to
-complex applications.
-
-Get started with :doc:`installation`
+Welcome to Flask's documentation. Get started with :doc:`installation`
 and then get an overview with the :doc:`quickstart`. There is also a
 more detailed :doc:`tutorial/index` that shows how to create a small but
 complete application with Flask. Common patterns are described in the
@@ -19,13 +16,14 @@ complete application with Flask. Common patterns are described in the
 component of Flask in detail, with a full reference in the :doc:`api`
 section.
 
-Flask depends on the `Werkzeug`_ WSGI toolkit, the `Jinja`_ template engine, and the
-`Click`_ CLI toolkit. Be sure to check their documentation as well as Flask's when
-looking for information.
+Flask depends on the `Jinja`_ template engine and the `Werkzeug`_ WSGI
+toolkit. The documentation for these libraries can be found at:
 
-.. _Werkzeug: https://werkzeug.palletsprojects.com
-.. _Jinja: https://jinja.palletsprojects.com
-.. _Click: https://click.palletsprojects.com
+- `Jinja documentation <https://jinja.palletsprojects.com/>`_
+- `Werkzeug documentation <https://werkzeug.palletsprojects.com/>`_
+
+.. _Jinja: https://www.palletsprojects.com/p/jinja/
+.. _Werkzeug: https://www.palletsprojects.com/p/werkzeug/
 
 
 User's Guide
@@ -52,15 +50,15 @@ community-maintained extensions to add even more functionality.
    views
    lifecycle
    appcontext
+   reqcontext
    blueprints
    extensions
    cli
    server
    shell
    patterns/index
-   web-security
+   security
    deploying/index
-   gevent
    async-await
 
 

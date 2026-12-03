@@ -11,9 +11,8 @@ from datetime import date
 from werkzeug.http import http_date
 
 if t.TYPE_CHECKING:  # pragma: no cover
-    from werkzeug.sansio.response import Response
-
-    from ..sansio.app import App
+    from ..app import Flask
+    from ..wrappers import Response
 
 
 class JSONProvider:
@@ -35,8 +34,8 @@ class JSONProvider:
     .. versionadded:: 2.2
     """
 
-    def __init__(self, app: App) -> None:
-        self._app: App = weakref.proxy(app)
+    def __init__(self, app: Flask) -> None:
+        self._app = weakref.proxy(app)
 
     def dumps(self, obj: t.Any, **kwargs: t.Any) -> str:
         """Serialize data as JSON.
@@ -73,7 +72,7 @@ class JSONProvider:
         return self.loads(fp.read(), **kwargs)
 
     def _prepare_response_obj(
-        self, args: tuple[t.Any, ...], kwargs: dict[str, t.Any]
+        self, args: t.Tuple[t.Any, ...], kwargs: t.Dict[str, t.Any]
     ) -> t.Any:
         if args and kwargs:
             raise TypeError("app.json.response() takes either args or kwargs, not both")
@@ -113,7 +112,7 @@ def _default(o: t.Any) -> t.Any:
         return str(o)
 
     if dataclasses and dataclasses.is_dataclass(o):
-        return dataclasses.asdict(o)  # type: ignore[arg-type]
+        return dataclasses.asdict(o)
 
     if hasattr(o, "__html__"):
         return str(o.__html__())
@@ -135,7 +134,9 @@ class DefaultJSONProvider(JSONProvider):
         method) will call the ``__html__`` method to get a string.
     """
 
-    default: t.Callable[[t.Any], t.Any] = staticmethod(_default)
+    default: t.Callable[[t.Any], t.Any] = staticmethod(
+        _default
+    )  # type: ignore[assignment]
     """Apply this function to any object that :meth:`json.dumps` does
     not know how to serialize. It should return a valid JSON type or
     raise a ``TypeError``.
@@ -203,7 +204,7 @@ class DefaultJSONProvider(JSONProvider):
         :param kwargs: Treat as a dict to serialize.
         """
         obj = self._prepare_response_obj(args, kwargs)
-        dump_args: dict[str, t.Any] = {}
+        dump_args: t.Dict[str, t.Any] = {}
 
         if (self.compact is None and self._app.debug) or self.compact is False:
             dump_args.setdefault("indent", 2)
